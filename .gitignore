@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Blender test & backup files
+*.blend
+*.blend1
+*.blend2
+
+# Local exports, video artifacts & third-party game compilation refs
+live_exports/
+explainer_video/
+refs/
+
+# Packaged releases & compiled binaries (published via GitHub Releases)
+*.zip
+*.dll
+*.nupkg
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
