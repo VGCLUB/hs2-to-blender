@@ -14,6 +14,8 @@ explainer_video/
 refs/
 
 # Packaged releases & compiled binaries (published via GitHub Releases)
+dist/
+*.unitypackage
 *.zip
 *.dll
 *.nupkg
