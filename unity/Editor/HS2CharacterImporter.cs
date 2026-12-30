@@ -722,6 +722,8 @@ namespace HS2Unity
                 if (ti == null) { warnings.Add("TextureImporter introuvable : " + assetPath); continue; }
                 bool isEyebrowMask = slug == "o_head_eyebrows";
                 bool isEyelashes = slug == "o_eyelashes";
+                bool isHeroTex = slug == "o_head" || slug == "o_body_cf" || isEyelashes;
+                bool isTinyTex = slug == "o_tang" || slug == "o_tooth" || slug == "o_eyeshadow" || slug == "o_namida" || slug.StartsWith("o_eyebase");
                 ti.textureType = TextureImporterType.Default;
                 ti.sRGBTexture = !isEyebrowMask;
                 ti.alphaSource = TextureImporterAlphaSource.FromInput;
@@ -730,7 +732,7 @@ namespace HS2Unity
                 ti.wrapMode = IsHairSlug(slug) ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
                 ti.filterMode = FilterMode.Trilinear;
                 ti.anisoLevel = isEyelashes ? 8 : 4;
-                ti.maxTextureSize = 2048;
+                ti.maxTextureSize = isHeroTex ? 2048 : (isTinyTex ? 512 : 1024);
                 ti.textureCompression = (isEyelashes || isEyebrowMask)
                     ? TextureImporterCompression.Uncompressed
                     : TextureImporterCompression.CompressedHQ;
@@ -1003,6 +1005,9 @@ namespace HS2Unity
             imp.importBlendShapes = true;
             imp.importCameras = false;
             imp.importLights = false;
+            imp.meshCompression = ModelImporterMeshCompression.Medium;
+            imp.optimizeMeshPolygons = true;
+            imp.optimizeMeshVertices = true;
             var hd = imp.humanDescription;
             hd.human = humans;
             hd.skeleton = initialSkeleton;
@@ -1225,11 +1230,16 @@ namespace HS2Unity
                         mats[id] = mat;
                     }
                     r.sharedMaterial = mat;
-                    bool hiddenShadow = IsHairForShading(id) || id == "o_eyelashes" || id == "o_eyeshadow" || id == "o_namida";
+                    bool hiddenShadow = IsHairForShading(id)
+                        || id == "o_eyelashes" || id == "o_eyeshadow" || id == "o_namida"
+                        || id == "o_tooth" || id == "o_tang" || id.StartsWith("o_eyebase")
+                        || id.StartsWith("o_bra_") || id.StartsWith("o_shorts_") || id.StartsWith("o_panst_")
+                        || id.Equals("hairpin", StringComparison.OrdinalIgnoreCase);
                     if (hiddenShadow) r.shadowCastingMode = ShadowCastingMode.Off;
                 }
                 var smrs = inst.GetComponentsInChildren<SkinnedMeshRenderer>(true);
-                foreach (var r in smrs) r.updateWhenOffscreen = true;
+                // Laisser updateWhenOffscreen = false pour permettre le frustum culling VR (classes de 10+ eleves)
+                foreach (var r in smrs) r.updateWhenOffscreen = false;
                 res.renderers = renderers.Length;
                 res.skinnedRenderers = smrs.Length;
                 res.materials = mats.Count;
@@ -1260,7 +1270,8 @@ namespace HS2Unity
                     {
                         animator.runtimeAnimatorController = AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(s.controllerAssetPath);
                         animator.applyRootMotion = false;
-                        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                        // CullUpdateTransforms : coupe l'evaluation des os hors champ (et declenche le culling Magica Cloth 2)
+                        animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
                     }
                     if (s.addIdleLookAt)
                         res.lookAtConfigured = AddLookAt(inst, res.warnings);

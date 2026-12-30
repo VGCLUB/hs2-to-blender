@@ -36,6 +36,10 @@ namespace HS2Importer
         public float maxBlinkInterval = 5.8f;
         public float blinkDuration = 0.14f;
 
+        [Header("Optimisation VR (classes multi-PNJ)")]
+        [Tooltip("Coupe le lip-sync et le clignement si le PNJ est au-dela de cette distance de la camera (sauf si AudioSource joue).")]
+        [Range(0f, 30f)] public float maxActiveDistance = 6.0f;
+
         // Indices des BlendShapes caches
         int _idxA = -1, _idxI = -1, _idxU = -1, _idxE = -1, _idxO = -1;
         int _idxToothOpen0 = -1, _idxToothOpen1 = -1;
@@ -268,6 +272,18 @@ namespace HS2Importer
 
         void LateUpdate()
         {
+            // Culling distance VR : si le PNJ est loin et silencieux, ne pas calculer le lip-sync/clignement
+            if (maxActiveDistance > 0.1f && !_manualOverride && (audioSource == null || !audioSource.isPlaying))
+            {
+                var cam = Camera.main;
+                if (cam != null)
+                {
+                    float sqrDist = (cam.transform.position - transform.position).sqrMagnitude;
+                    if (sqrDist > maxActiveDistance * maxActiveDistance)
+                        return;
+                }
+            }
+
             if (!_manualOverride)
             {
                 if (!TrySampleULipSync())

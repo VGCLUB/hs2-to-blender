@@ -353,6 +353,21 @@ namespace HS2Importer
             SetMember(colCon, "friction", 0.05f);
             SetTypedList(colCon, "colliderList", colBaseType, colliders);
 
+            // Culling VR automatique : coupe la physique hors champ (lie a l'Animator) + au-dela de 7 m
+            var cull = GetMember(s, "cullingSettings");
+            if (cull != null)
+            {
+                SetEnumMember(cull, "cameraCullingMode", "AnimatorLinkage");
+                SetEnumMember(cull, "cameraCullingMethod", "AutomaticRenderer");
+                var distLen = GetMember(cull, "distanceCullingLength");
+                if (distLen != null)
+                {
+                    SetMember(distLen, "use", true);
+                    SetMember(distLen, "value", 7.0f);
+                }
+                SetMember(cull, "distanceCullingFadeRatio", 0.25f);
+            }
+
             CallMethod(s, "DataValidate");
         }
 

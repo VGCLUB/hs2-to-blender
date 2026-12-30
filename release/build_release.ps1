@@ -8,7 +8,7 @@
       - Archive finale ZIP prete a distribuer dans dist/
 #>
 param(
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.3.5",
     [string]$OutRoot = ""
 )
 
