@@ -23,7 +23,7 @@ from bpy.props import (
     StringProperty,
 )
 from bpy_extras.io_utils import ImportHelper
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 from . import vmd_dance
 
@@ -413,7 +413,7 @@ def _ensure_hs2_hair_node_group():
     return ng
 
 
-def _build_ait_eye_material(mat, nodes, links, bsdf, uv_out, textures, colors, floats, bundle_dir, img_cache):
+def _build_ait_eye_material_legacy(mat, nodes, links, bsdf, uv_out, textures, colors, floats, bundle_dir, img_cache):
     """Exact multi-layer reconstruction of HS2 AIT/Eye Translucency (Sclera + Iris + Pupil + Highlight + AO)."""
     _set_bsdf_input(bsdf, "Metallic", 0.0)
     _set_bsdf_input(bsdf, "Roughness", 0.06)
@@ -556,6 +556,249 @@ def _build_ait_eye_material(mat, nodes, links, bsdf, uv_out, textures, colors, f
     mat.use_backface_culling = False
 
 
+def _build_ait_eye_material(mat, nodes, links, bsdf, uv_out, textures, colors, floats, vectors, bundle_dir, img_cache):
+    """Reconstruction fidele du shader HS2 AIT/Eye Translucency :
+      1. Sclere (_MainTex * _Color)
+      2. Iris (_Texture2 avec _texture2uv, teinte _Color2 modulee par R=fibres et G=lueur, masque B)
+      3. Pupille (_Texture3 avec _texture3uv, teinte _Color3, masquee par Alpha * B) PAR-DESSUS l'iris
+      4. Occlusion (_TextureSample0 / _OcclusionMap)
+      5. Reflets (_Texture4 * _Color4 avec _Texture4UV / _Texture4Rotator) + Emission (_Emission / pupille lumineuse)
+    """
+    _set_bsdf_input(bsdf, "Metallic", 0.0)
+    _set_bsdf_input(bsdf, "Roughness", 0.06)
+    _set_bsdf_input(bsdf, "IOR", 1.38)
+    _set_bsdf_input(bsdf, "Coat Weight", 0.9)
+    _set_bsdf_input(bsdf, "Coat Roughness", 0.02)
+    _set_bsdf_input(bsdf, "Sheen Weight", 0.0)
+
+    c_sclera = _get_color(colors, ["_Color"], (0.92, 0.92, 0.92, 1.0))
+    c_iris = _get_color(colors, ["_Color2"], (0.18, 0.35, 0.25, 1.0))
+    c_pupil = _get_color(colors, ["_Color3"], (0.0, 0.0, 0.0, 1.0))
+    c_high = _get_color(colors, ["_Color4"], (1.0, 0.95, 0.85, 0.6))
+    eye_emission = max(0.0, _get_float(floats, ["_Emission"], 0.0))
+
+    def _get_vec4(vec_dict, candidates, default):
+        if vec_dict:
+            for key in candidates:
+                v = vec_dict.get(key)
+                if v and len(v) >= 2:
+                    sx = float(v[0]) if abs(float(v[0])) > 1e-4 else default[0]
+                    sy = float(v[1]) if abs(float(v[1])) > 1e-4 else default[1]
+                    ox = float(v[2]) if len(v) > 2 else default[2]
+                    oy = float(v[3]) if len(v) > 3 else default[3]
+                    return (sx, sy, ox, oy)
+        return default
+
+    def _centered_uv(base_uv, sx, sy, ox, oy, rot_rad, loc):
+        """Transforme les UVs autour du centre (0.5, 0.5) comme AIT/Eye Translucency."""
+        if (abs(sx - 1.0) < 1e-4 and abs(sy - 1.0) < 1e-4 and
+                abs(ox) < 1e-4 and abs(oy) < 1e-4 and abs(rot_rad) < 1e-4):
+            return base_uv
+        sub = nodes.new("ShaderNodeVectorMath")
+        sub.operation = "SUBTRACT"
+        sub.location = (loc[0] - 420, loc[1])
+        links.new(base_uv, sub.inputs[0])
+        sub.inputs[1].default_value = (0.5, 0.5, 0.0)
+
+        mp = nodes.new("ShaderNodeMapping")
+        mp.vector_type = "POINT"
+        mp.location = (loc[0] - 240, loc[1])
+        mp.inputs["Location"].default_value = (ox, oy, 0.0)
+        mp.inputs["Rotation"].default_value = (0.0, 0.0, rot_rad)
+        mp.inputs["Scale"].default_value = (sx, sy, 1.0)
+        links.new(sub.outputs[0], mp.inputs["Vector"])
+
+        add = nodes.new("ShaderNodeVectorMath")
+        add.operation = "ADD"
+        add.location = (loc[0] - 40, loc[1])
+        links.new(mp.outputs["Vector"], add.inputs[0])
+        add.inputs[1].default_value = (0.5, 0.5, 0.0)
+        return add.outputs[0]
+
+    def _math(op, loc, a=None, b=None, c=None, clamp=False):
+        n = nodes.new("ShaderNodeMath")
+        n.operation = op
+        n.location = loc
+        n.use_clamp = clamp
+        for i, val in enumerate((a, b, c)):
+            if val is None:
+                continue
+            if isinstance(val, (int, float)):
+                n.inputs[i].default_value = float(val)
+            else:
+                links.new(val, n.inputs[i])
+        return n.outputs[0]
+
+    def _mix_color(blend, loc, factor=1.0, a=None, b=None, clamp=False):
+        n = nodes.new("ShaderNodeMix")
+        n.data_type = "RGBA"
+        n.blend_type = blend
+        n.clamp_result = clamp
+        n.location = loc
+        if isinstance(factor, (int, float)):
+            n.inputs[0].default_value = float(factor)
+        else:
+            links.new(factor, n.inputs[0])
+        for idx, val in ((6, a), (7, b)):
+            if val is None:
+                continue
+            if isinstance(val, (tuple, list)):
+                n.inputs[idx].default_value = tuple(val)
+            else:
+                links.new(val, n.inputs[idx])
+        return n.outputs[2]
+
+    def _gray(value, loc):
+        n = nodes.new("ShaderNodeCombineColor")
+        n.location = loc
+        for i in range(3):
+            links.new(value, n.inputs[i])
+        return n.outputs[0]
+
+    # 1. Sclere (_MainTex * _Color)
+    _, t_main = _find_tex(textures, ["_MainTex"])
+    cur_col = None
+    if t_main:
+        img = _load_image(bundle_dir, t_main["file"], "sRGB", img_cache)
+        if img:
+            n_main = _add_tex_node(nodes, links, img, "_MainTex (Sclera)", (-960, 480), t_main.get("scale"), t_main.get("offset"), uv_out)
+            cur_col = _mix_color("MULTIPLY", (-660, 480), 1.0, n_main.outputs["Color"], c_sclera)
+    if cur_col is None:
+        cur_col = c_sclera
+
+    # Parametres UV HS2 (_texture2uv pour l'iris, _texture3uv pour la pupille)
+    v2 = _get_vec4(vectors, ["_texture2uv", "_Texture2UV"], (1.0, 1.0, 0.0, 0.0))
+    has_v3 = bool(vectors and ("_texture3uv" in vectors or "_Texture3UV" in vectors))
+    # Fallback si ancien export sans _texture3uv : 1.15 * 2.75 ~= 3.16 (bonne taille pour fentes et pupilles rondes)
+    v3 = _get_vec4(vectors, ["_texture3uv", "_Texture3UV"], (1.15, 1.15, 0.0, 0.0))
+    # Dans AIT/Eye Translucency, _Texture3 est applique a l'echelle interne de l'iris (~2.75x).
+    # Attention : _texture3uv.z vaut souvent 4.0 dans HS2 (constante interne du shader, PAS un offset X) !
+    # Seuls _texture3uv.xy controlent l'echelle de la pupille ; sa position suit _texture2uv.zw.
+    PUPIL_BASE_SCALE = 2.75
+    uv_iris = _centered_uv(uv_out, v2[0], v2[1], v2[2], v2[3], 0.0, (-1200, 160))
+    uv_pupil = _centered_uv(
+        uv_out,
+        v3[0] * PUPIL_BASE_SCALE,
+        v3[1] * PUPIL_BASE_SCALE,
+        v2[2],
+        v2[3],
+        0.0,
+        (-1200, -180),
+    )
+
+    iris_mask_out = None
+    iris_col_out = None
+    emissive_acc = None
+
+    # 2. Iris (_Texture2 : R = fibres/motif, G = lueur inferieure, B = masque circulaire de l'iris)
+    _, t_iris = _find_tex(textures, ["_Texture2"])
+    if t_iris:
+        img = _load_image(bundle_dir, t_iris["file"], "Non-Color", img_cache)
+        if img:
+            n_iris = _add_tex_node(nodes, links, img, "_Texture2 (Iris masks)", (-960, 160), t_iris.get("scale"), t_iris.get("offset"), uv_iris, extension="CLIP")
+            if uv_iris is not uv_out:
+                links.new(uv_iris, n_iris.inputs["Vector"])
+            sep = nodes.new("ShaderNodeSeparateColor")
+            sep.location = (-680, 160)
+            links.new(n_iris.outputs["Color"], sep.inputs["Color"])
+            iris_mask_out = sep.outputs["Blue"]
+
+            # Modulation fidele de _Color2 :
+            #   Dans Unity/HS2, _Texture2 est echantillonnee en sRGB (gamma ~2.2) :
+            #   - R^2.2 donne le contraste reel des fibres et de l'anneau limbique sombre ;
+            #   - G^2.2 ajoute la lueur inferieure/centrale ;
+            #   - B reste lineaire pour un masque propre, avec assombrissement limbique (B^2).
+            r_pow = _math("POWER", (-480, 280), a=sep.outputs["Red"], b=2.2, clamp=True)
+            g_pow = _math("POWER", (-480, 120), a=sep.outputs["Green"], b=2.2, clamp=True)
+            b_limbal = _math("POWER", (-480, -20), a=iris_mask_out, b=2.0, clamp=True)
+            limbal_fac = _math("MULTIPLY_ADD", (-300, -20), a=b_limbal, b=0.82, c=0.18, clamp=True)
+
+            r_mod = _math("MULTIPLY_ADD", (-300, 260), a=r_pow, b=0.68, c=0.04)
+            g_mod = _math("MULTIPLY", (-300, 120), a=g_pow, b=0.55)
+            rg_sum = _math("ADD", (-140, 200), a=r_mod, b=g_mod)
+            iris_shade = _math("MULTIPLY", (20, 180), a=rg_sum, b=limbal_fac)
+            iris_col_out = _mix_color("MULTIPLY", (160, 240), 1.0, c_iris, _gray(iris_shade, (60, 60)))
+
+            # Composite iris par-dessus la sclere via canal B
+            cur_col = _mix_color("MIX", (340, 320), iris_mask_out, cur_col, iris_col_out)
+
+            if eye_emission > 1e-4:
+                em_iris = _mix_color("MULTIPLY", (160, 80), 1.0, iris_col_out, _gray(_math("MULTIPLY", (-40, 20), a=iris_mask_out, b=eye_emission), (40, 20)))
+                emissive_acc = em_iris
+
+    # 3. Pupille (_Texture3 * _Color3) PAR-DESSUS l'iris, masquee par _Texture3.Alpha * _Texture2.B
+    _, t_pupil = _find_tex(textures, ["_Texture3"])
+    if t_pupil:
+        img = _load_image(bundle_dir, t_pupil["file"], "sRGB", img_cache)
+        if img:
+            n_pup = _add_tex_node(nodes, links, img, "_Texture3 (Pupil)", (-960, -180), t_pupil.get("scale"), t_pupil.get("offset"), uv_pupil, extension="CLIP")
+            if uv_pupil is not uv_out:
+                links.new(uv_pupil, n_pup.inputs["Vector"])
+
+            pup_mask = n_pup.outputs["Alpha"]
+            if iris_mask_out is not None:
+                pup_mask = _math("MULTIPLY", (-260, -180), a=pup_mask, b=iris_mask_out, clamp=True)
+
+            pup_col = _mix_color("MULTIPLY", (-60, -140), 1.0, n_pup.outputs["Color"], c_pupil)
+            cur_col = _mix_color("MIX", (380, 280), pup_mask, cur_col, pup_col)
+
+            # Si la pupille est claire/coloree (ex. fente jaune lumineuse de Vero), legere emission
+            pup_lum = 0.2126 * c_pupil[0] + 0.7152 * c_pupil[1] + 0.0722 * c_pupil[2]
+            if pup_lum > 0.08:
+                em_pup_str = min(0.85, 0.55 * pup_lum + eye_emission)
+                em_pup = _mix_color("MULTIPLY", (380, -120), 1.0, pup_col, _gray(_math("MULTIPLY", (180, -180), a=pup_mask, b=em_pup_str), (280, -180)))
+                emissive_acc = _mix_color("ADD", (560, -80), 1.0, emissive_acc, em_pup) if emissive_acc is not None else em_pup
+
+    # 4. Occlusion de l'oeil (_TextureSample0 / _OcclusionMap)
+    _, t_ao = _find_tex(textures, ["_TextureSample0", "_OcclusionMap"])
+    if t_ao:
+        img = _load_image(bundle_dir, t_ao["file"], "Non-Color", img_cache)
+        if img:
+            n_ao = _add_tex_node(nodes, links, img, "Eye AO", (-540, 720), t_ao.get("scale"), t_ao.get("offset"), uv_out)
+            occ_str = _get_float(floats, ["_OcclusionStrength"], 0.65)
+            cur_col = _mix_color("MULTIPLY", (600, 320), max(0.0, min(0.85, occ_str * 0.6)), cur_col, n_ao.outputs["Color"])
+
+    # 5. Reflets (_Texture4 * _Color4) avec _Texture4UV / _Texture4Rotator
+    _, t_hi = _find_tex(textures, ["_Texture4"])
+    if t_hi:
+        img = _load_image(bundle_dir, t_hi["file"], "sRGB", img_cache)
+        if img:
+            v4 = _get_vec4(vectors, ["_Texture4UV", "_texture4uv"], (1.0, 1.0, 0.0, 0.0))
+            rot4 = _get_float(floats, ["_Texture4Rotator"], 0.0)
+            uv_hi = _centered_uv(uv_out, v4[0], v4[1], v4[2], v4[3], rot4, (-1200, -560))
+            n_hi = _add_tex_node(nodes, links, img, "_Texture4 (Highlight)", (-960, -560), t_hi.get("scale"), t_hi.get("offset"), uv_hi, extension="CLIP")
+            if uv_hi is not uv_out:
+                links.new(uv_hi, n_hi.inputs["Vector"])
+            mul_hi = _mix_color("MULTIPLY", (-440, -560), 1.0, n_hi.outputs["Color"], c_high)
+            hi_fac = max(0.25, min(1.0, c_high[3] * 1.25))
+            cur_col = _mix_color("ADD", (820, 260), hi_fac, cur_col, mul_hi, clamp=True)
+            em_hi = _mix_color("MULTIPLY", (560, -340), 1.0, mul_hi, (0.55, 0.55, 0.55, 1.0))
+            emissive_acc = _mix_color("ADD", (760, -200), 1.0, emissive_acc, em_hi) if emissive_acc is not None else em_hi
+
+    if cur_col is not None:
+        links.new(cur_col, bsdf.inputs["Base Color"])
+    else:
+        _set_bsdf_input(bsdf, "Base Color", c_iris)
+
+    if emissive_acc is not None:
+        links.new(emissive_acc, bsdf.inputs["Emission Color"])
+        _set_bsdf_input(bsdf, "Emission Strength", 1.0)
+
+    # Normal map
+    _, t_bump = _find_tex(textures, ["_BumpMap"])
+    if t_bump:
+        img = _load_image(bundle_dir, t_bump["file"], "Non-Color", img_cache)
+        if img:
+            n_b = _add_tex_node(nodes, links, img, "_BumpMap", (-440, -920), t_bump.get("scale"), t_bump.get("offset"), uv_out)
+            nm = nodes.new("ShaderNodeNormalMap")
+            nm.inputs["Strength"].default_value = 0.25
+            nm.location = (120, -920)
+            links.new(n_b.outputs["Color"], nm.inputs["Color"])
+            links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+
+    mat.use_backface_culling = False
+
+
 def build_hs2_material(mat_rec, bundle_dir, img_cache, skin_sss_weight=0.45, skin_warmth=0.35):
     name = mat_rec.get("name", "HS2_Material")
     shader = (mat_rec.get("shader") or "").lower()
@@ -566,6 +809,7 @@ def build_hs2_material(mat_rec, bundle_dir, img_cache, skin_sss_weight=0.45, ski
     textures = mat_rec.get("textures") or {}
     colors = mat_rec.get("colors") or {}
     floats = mat_rec.get("floats") or {}
+    vectors = mat_rec.get("vectors") or {}
 
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
@@ -603,7 +847,7 @@ def build_hs2_material(mat_rec, bundle_dir, img_cache, skin_sss_weight=0.45, ski
 
     # Dedicated AIT Eye handler
     if is_eye and ("_Texture2" in textures or "ait/eye" in shader):
-        _build_ait_eye_material(mat, nodes, links, bsdf, uv_out, textures, colors, floats, bundle_dir, img_cache)
+        _build_ait_eye_material(mat, nodes, links, bsdf, uv_out, textures, colors, floats, vectors, bundle_dir, img_cache)
         return mat
 
     # Dedicated Tears (namida) handler: Green channel is tear mask!
@@ -765,20 +1009,64 @@ def build_hs2_material(mat_rec, bundle_dir, img_cache, skin_sss_weight=0.45, ski
             if eb_img:
                 uv2_node = nodes.new("ShaderNodeUVMap")
                 uv2_node.uv_map = "UVMap_2"
-                uv2_node.location = (-1040, 620)
-                eb_node = _add_tex_node(nodes, links, eb_img, "_Texture3 (Eyebrows)", (-720, 620), tex3_tb.get("scale"), tex3_tb.get("offset"), uv2_node.outputs["UV"], extension="CLIP")
+                uv2_node.location = (-1360, 620)
+                eb_uv_out = uv2_node.outputs["UV"]
+
+                # Apply HS2 _Texture3UV (offsetX, offsetY, scaleX, scaleY) & _Texture3Rotator (tilt)
+                eb_v = vectors.get("_Texture3UV") or vectors.get("_texture3uv")
+                eb_rot = _get_float(floats, ["_Texture3Rotator"], 0.0)
+                if eb_v and len(eb_v) >= 4:
+                    eb_ox, eb_oy = float(eb_v[0]), float(eb_v[1])
+                    eb_sx = float(eb_v[2]) if abs(float(eb_v[2])) > 1e-4 else 1.0
+                    eb_sy = float(eb_v[3]) if abs(float(eb_v[3])) > 1e-4 else 1.0
+                else:
+                    eb_ox, eb_oy, eb_sx, eb_sy = 0.0, 0.0, 1.0, 1.0
+
+                if (abs(eb_sx - 1.0) > 1e-4 or abs(eb_sy - 1.0) > 1e-4 or
+                        abs(eb_ox) > 1e-4 or abs(eb_oy) > 1e-4 or abs(eb_rot) > 1e-4):
+                    eb_sub = nodes.new("ShaderNodeVectorMath")
+                    eb_sub.operation = "SUBTRACT"
+                    eb_sub.location = (-1180, 620)
+                    links.new(eb_uv_out, eb_sub.inputs[0])
+                    eb_sub.inputs[1].default_value = (0.5, 0.45, 0.0)
+
+                    eb_mp = nodes.new("ShaderNodeMapping")
+                    eb_mp.vector_type = "POINT"
+                    eb_mp.location = (-1020, 620)
+                    eb_mp.inputs["Location"].default_value = (eb_ox * eb_sx, eb_oy * eb_sy, 0.0)
+                    eb_mp.inputs["Rotation"].default_value = (0.0, 0.0, eb_rot)
+                    eb_mp.inputs["Scale"].default_value = (eb_sx, eb_sy, 1.0)
+                    links.new(eb_sub.outputs[0], eb_mp.inputs["Vector"])
+
+                    eb_add = nodes.new("ShaderNodeVectorMath")
+                    eb_add.operation = "ADD"
+                    eb_add.location = (-860, 620)
+                    links.new(eb_mp.outputs["Vector"], eb_add.inputs[0])
+                    eb_add.inputs[1].default_value = (0.5, 0.45, 0.0)
+                    eb_uv_out = eb_add.outputs[0]
+
+                eb_node = _add_tex_node(nodes, links, eb_img, "_Texture3 (Eyebrows)", (-720, 620), tex3_tb.get("scale"), tex3_tb.get("offset"), eb_uv_out, extension="CLIP")
                 if not eb_node.inputs["Vector"].is_linked:
-                    links.new(uv2_node.outputs["UV"], eb_node.inputs["Vector"])
+                    links.new(eb_uv_out, eb_node.inputs["Vector"])
 
                 eb_col = _get_color(colors, ["_Color3", "_EyebrowColor"], (0.08, 0.05, 0.04, 0.95))
+                eb_sep = nodes.new("ShaderNodeSeparateColor")
+                eb_sep.mode = "RGB"
+                eb_sep.location = (-540, 620)
+                links.new(eb_node.outputs["Color"], eb_sep.inputs["Color"])
+
+                # Use linear Blue channel mask directly (no POWER 2.2) so delicate wispy eyebrow
+                # strands keep their HS2 opacity instead of vanishing on light-colored brows.
                 eb_fac = nodes.new("ShaderNodeMath")
+                eb_fac.label = "HS2_Eyebrow_Factor"
                 eb_fac.operation = "MULTIPLY"
                 eb_fac.use_clamp = True
                 eb_fac.inputs[1].default_value = max(0.0, min(1.0, eb_col[3]))
-                eb_fac.location = (-360, 620)
-                links.new(eb_node.outputs["Color"], eb_fac.inputs[0])
+                eb_fac.location = (-240, 620)
+                links.new(eb_sep.outputs["Blue"], eb_fac.inputs[0])
 
                 eb_mix = nodes.new("ShaderNodeMix")
+                eb_mix.label = "HS2_Eyebrow_Mix"
                 eb_mix.data_type = "RGBA"
                 eb_mix.location = (180, 420)
                 eb_mix.inputs["B"].default_value = (eb_col[0], eb_col[1], eb_col[2], 1.0)
@@ -1171,11 +1459,22 @@ def build_hs2_material(mat_rec, bundle_dir, img_cache, skin_sss_weight=0.45, ski
                     links.new(a_node.outputs["Color"], bsdf.inputs["Alpha"])
         elif is_lash_brow and main_node:
             # HS2 AIT/eyelashes packs delicate eyelash strand cutout in RED channel (Alpha is 255 everywhere!)
+            # Multiply by _Color.a so semi-transparent HS2 lashes keep their soft opacity.
             if is_ait or "eyelash" in shader:
                 sep_el = nodes.new("ShaderNodeSeparateColor")
                 sep_el.location = (60, 560)
                 links.new(main_node.outputs["Color"], sep_el.inputs["Color"])
-                links.new(sep_el.outputs["Red"], bsdf.inputs["Alpha"])
+                el_alpha = max(0.0, min(1.0, float(c1[3])))
+                if el_alpha < 0.999:
+                    mul_el = nodes.new("ShaderNodeMath")
+                    mul_el.operation = "MULTIPLY"
+                    mul_el.use_clamp = True
+                    mul_el.inputs[1].default_value = el_alpha
+                    mul_el.location = (220, 560)
+                    links.new(sep_el.outputs["Red"], mul_el.inputs[0])
+                    links.new(mul_el.outputs["Value"], bsdf.inputs["Alpha"])
+                else:
+                    links.new(sep_el.outputs["Red"], bsdf.inputs["Alpha"])
             else:
                 links.new(main_node.outputs["Alpha"], bsdf.inputs["Alpha"])
         elif main_node and not is_skin:
@@ -1288,6 +1587,12 @@ def _build_armature(chara_name, bones_data, apply_live_pose, parent_col, scale=0
             m_basis = r_inv @ rest_mats_b[p] @ p_live_inv @ p_live_list[i]
         else:
             m_basis = r_inv @ p_live_list[i]
+
+        # Center eye gaze bones (cf_J_eye_rs_L / cf_J_eye_rs_R) so eyes look straight ahead
+        # instead of keeping whatever sideways camera-tracking rotation HS2 had at export time.
+        if bone_names[i] in ("cf_J_eye_rs_L", "cf_J_eye_rs_R"):
+            loc_v, _, sca_v = m_basis.decompose()
+            m_basis = Matrix.LocRotScale(loc_v, Quaternion(), sca_v)
 
         basis_cache[bone_names[i]] = [float(v) for row in m_basis for v in row]
         if apply_live_pose:

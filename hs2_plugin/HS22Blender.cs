@@ -508,13 +508,17 @@ namespace HS22Blender
             "_Mode", "_SrcBlend", "_DstBlend", "_ZWrite", "_Cull",
             "_TopGradation", "_UnderGradation", "_HairGloss", "_AnisoScale",
             "_PatternRotator1", "_PatternRotator2", "_PatternRotator3",
-            "_UseColorMask", "_UseAlphaMask"
+            "_UseColorMask", "_UseAlphaMask",
+            "_Emission", "_EmissionStrength", "_ShadowScale",
+            "_Texture3Rotator", "_Texture4Rotator", "_Texture4Scale"
         };
 
         private static readonly string[] KnownVectorProps = new string[]
         {
             "_UVScalePattern", "_UVScalePattern1", "_UVScalePattern2", "_UVScalePattern3",
-            "_MainTex_ST", "_BumpMap_ST", "_BumpMap2_ST", "_DetailAlbedoMap_ST", "_DetailNormalMap_ST"
+            "_MainTex_ST", "_BumpMap_ST", "_BumpMap2_ST", "_DetailAlbedoMap_ST", "_DetailNormalMap_ST",
+            "_texture2uv", "_texture3uv", "_Texture3UV", "_Texture4UV",
+            "_Texture2_ST", "_Texture3_ST", "_Texture4_ST"
         };
 
         private static readonly string[] FallbackTextureProps = new string[]
@@ -541,51 +545,83 @@ namespace HS22Blender
             Directory.CreateDirectory(_meshesDir);
             Directory.CreateDirectory(_texturesDir);
 
-            // 1. Collect all renderers with accurate HS2 semantic categories
-            List<RendererEntry> entries = CollectRenderers();
-
-            // 2. Determine character root & normalization transform (optional grounding & horizontal centering)
-            SetupRootTransform(entries);
-
-            // 3. Build unified skeleton from body/head bones + all skinned mesh bone references
-            if (_opts.ExportSkeleton)
-            {
-                BuildUnifiedSkeleton(entries);
-            }
-
-            // 4. Export each renderer mesh & materials (isolated try/catch so one broken mod never aborts export)
-            for (int i = 0; i < entries.Count; i++)
-            {
-                try
-                {
-                    ExportRendererEntry(entries[i], i);
-                }
-                catch (Exception ex)
-                {
-                    string rName = (entries[i] != null && entries[i].Renderer != null) ? entries[i].Renderer.gameObject.name : ("#" + i);
-                    if (_log != null) _log.LogWarning("[HS22Blender] Skipped renderer '" + rName + "': " + ex.Message);
-                }
-            }
-
-            // 5. Write manifest.json
-            string charaName = "HS2_Character";
+            // Temporarily center eye gaze bones so exported eyes look straight ahead
+            // instead of staring sideways at the HS2 camera at export time.
+            var savedEyeRots = new List<KeyValuePair<Transform, Quaternion>>();
             try
             {
-                if (_cha.fileParam != null && !string.IsNullOrEmpty(_cha.fileParam.fullname))
-                    charaName = _cha.fileParam.fullname.Trim();
+                Transform headRoot = (_cha != null && _cha.objHeadBone != null) ? _cha.objHeadBone.transform : (_cha != null ? _cha.transform : null);
+                if (headRoot != null)
+                {
+                    Transform[] allTrf = headRoot.GetComponentsInChildren<Transform>(true);
+                    for (int i = 0; i < allTrf.Length; i++)
+                    {
+                        Transform t = allTrf[i];
+                        if (t != null && (t.name == "cf_J_eye_rs_L" || t.name == "cf_J_eye_rs_R"))
+                        {
+                            savedEyeRots.Add(new KeyValuePair<Transform, Quaternion>(t, t.localRotation));
+                            t.localRotation = Quaternion.identity;
+                        }
+                    }
+                }
             }
             catch { }
 
-            WriteManifest(charaName);
-
-            return new ExportSummary
+            try
             {
-                CharacterName = charaName,
-                MeshCount = _meshRecords.Count,
-                BoneCount = _bones.Count,
-                MaterialCount = _materials.Count,
-                TextureCount = _texCache.Count
-            };
+                // 1. Collect all renderers with accurate HS2 semantic categories
+                List<RendererEntry> entries = CollectRenderers();
+
+                // 2. Determine character root & normalization transform (optional grounding & horizontal centering)
+                SetupRootTransform(entries);
+
+                // 3. Build unified skeleton from body/head bones + all skinned mesh bone references
+                if (_opts.ExportSkeleton)
+                {
+                    BuildUnifiedSkeleton(entries);
+                }
+
+                // 4. Export each renderer mesh & materials (isolated try/catch so one broken mod never aborts export)
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    try
+                    {
+                        ExportRendererEntry(entries[i], i);
+                    }
+                    catch (Exception ex)
+                    {
+                        string rName = (entries[i] != null && entries[i].Renderer != null) ? entries[i].Renderer.gameObject.name : ("#" + i);
+                        if (_log != null) _log.LogWarning("[HS22Blender] Skipped renderer '" + rName + "': " + ex.Message);
+                    }
+                }
+
+                // 5. Write manifest.json
+                string charaName = "HS2_Character";
+                try
+                {
+                    if (_cha.fileParam != null && !string.IsNullOrEmpty(_cha.fileParam.fullname))
+                        charaName = _cha.fileParam.fullname.Trim();
+                }
+                catch { }
+
+                WriteManifest(charaName);
+
+                return new ExportSummary
+                {
+                    CharacterName = charaName,
+                    MeshCount = _meshRecords.Count,
+                    BoneCount = _bones.Count,
+                    MaterialCount = _materials.Count,
+                    TextureCount = _texCache.Count
+                };
+            }
+            finally
+            {
+                for (int i = 0; i < savedEyeRots.Count; i++)
+                {
+                    try { savedEyeRots[i].Key.localRotation = savedEyeRots[i].Value; } catch { }
+                }
+            }
         }
 
         private List<RendererEntry> CollectRenderers()
