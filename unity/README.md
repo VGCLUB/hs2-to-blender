@@ -3,6 +3,8 @@
 Outil Editor Unity pour importer un personnage HS2 (PNJ animé ou statique), avec menus :
 - **`GameObject > HS2 > Importer un personnage…`** (ou `Component > HS2 > Importer un personnage…`)
 - **`GameObject > HS2 > Configurer uLipSync sur la sélection`**
+- **`GameObject > HS2 > Vérifier les optimisations VR`** (et « Vérifier + corriger les optimisations VR »)
+- **`GameObject > HS2 > Vérifier les optimisations VR (sélection)`** (et « Vérifier + corriger les optimisations VR (sélection) ») — cible uniquement le personnage sélectionné (instance de scène ou prefab).
 - **`Tools > HS2 > Configurer Magica Cloth 2 (Cheveux + Jupe)`**
 
 ## Fichiers du package (`HS2_Character_Importer.unitypackage`)
@@ -11,6 +13,7 @@ Le `.unitypackage` généré par `release/build_release.ps1` est **100 % autonom
 - `Editor/HS2CharacterImporter.cs` — fenêtre d'import, cuisson/export Blender en arrière-plan, Avatar Humanoid + T-pose, matériaux URP.
 - `Editor/HS2MagicaClothSetup.cs` — configuration automatique Magica Cloth 2 (détecté par réflexion ; ignoré proprement si absent).
 - `Editor/HS2LipSyncSetup.cs` — configuration automatique `AudioSource` + `uLipSync` + `HS2LipSyncController`.
+- `Editor/HS2VRVerify.cs` — vérification des optimisations VR v1.3.5 (culling Animator, ombres, `maxTextureSize`, distance lip-sync, culling Magica Cloth 2) sur les instances de scène et les prefabs `*_NPC_Rigged.prefab` ; le mode « Vérifier + corriger » sauvegarde les prefabs, marque la scène dirty et revérifie.
 - `Shaders/HS2FaceLit.shader` — shader URP Lit compatible VR (Single-Pass Instanced) avec calque sourcils séparé sur `UV2`.
 - `Runtime/HS2LipSyncController.cs` — lip-sync `A / I / U / E / O` + synchro dents/langue + clignement naturel (pilote `uLipSync` par réflexion, avec repli FFT autonome sur `AudioSource`).
 - `Runtime/HS2DialogueTestPlayer.cs` — lecteur de test de répliques audio en boucle.

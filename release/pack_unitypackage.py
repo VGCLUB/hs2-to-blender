@@ -21,6 +21,7 @@ PACKAGE_FILES = [
     ("unity/Editor/HS2CharacterImporter.cs", "Assets/HS2CharacterImporter/Editor/HS2CharacterImporter.cs"),
     ("unity/Editor/HS2MagicaClothSetup.cs", "Assets/HS2CharacterImporter/Editor/HS2MagicaClothSetup.cs"),
     ("unity/Editor/HS2LipSyncSetup.cs", "Assets/HS2CharacterImporter/Editor/HS2LipSyncSetup.cs"),
+    ("unity/Editor/HS2VRVerify.cs", "Assets/HS2CharacterImporter/Editor/HS2VRVerify.cs"),
     ("unity/Shaders/HS2FaceLit.shader", "Assets/HS2CharacterImporter/Shaders/HS2FaceLit.shader"),
     ("unity/Runtime/HS2LipSyncController.cs", "Assets/HS2CharacterImporter/Runtime/HS2LipSyncController.cs"),
     ("unity/Runtime/HS2DialogueTestPlayer.cs", "Assets/HS2CharacterImporter/Runtime/HS2DialogueTestPlayer.cs"),
